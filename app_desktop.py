@@ -9,6 +9,11 @@ from reportlab.lib.units import mm  # Unidad de medida en milímetros
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle  # Estilos de texto
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Image as ImagenPDF  # Elementos del PDF
 from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT  # Alineaciones de texto
+import urllib.parse   # Para "escapar" texto y meterlo en una URL (?text=...)
+import webbrowser     # Para abrir el navegador con el enlace armado
+import shutil    # Para copiar archivos al restaurar una copia
+import glob      # Para listar los archivos de la carpeta copias/
+
 
 # ============================================================
 # CONEXIÓN A LA BASE DE DATOS
@@ -36,6 +41,42 @@ CREATE TABLE IF NOT EXISTS alumnos (
 )
 """)
 conexion.commit()  # Guarda los cambios de forma permanente
+# ============================================================
+# CONFIGURACIÓN DE LAS COPIAS DE SEGURIDAD
+# ============================================================
+CARPETA_COPIAS = "copias"        # Carpeta donde se guardan los respaldos
+MAX_COPIAS = 30                  # Cuántas copias se conservan (las más viejas se borran)
+INTERVALO_HORAS = 24             # Cada cuántas horas se hace una copia automática
+os.makedirs(CARPETA_COPIAS, exist_ok=True)   # Crea la carpeta si no existe
+
+# ============================================================
+# FUNCIÓN: DEVOLVER LA RUTA DEL ESCRITORIO DEL USUARIO
+# ============================================================
+def ruta_escritorio():
+    """
+    Devuelve la carpeta Escritorio del usuario actual.
+    Funciona en Windows, Linux y Mac.
+    """
+    escritorio = os.path.join(os.path.expanduser("~"), "Desktop")
+
+    # En Windows con OneDrive el Escritorio suele estar redirigido,
+    # así que se consulta la ruta real registrada en el sistema.
+    if os.name == "nt":
+        try:
+            import winreg
+            clave = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
+            valor, _ = winreg.QueryValueEx(clave, "Desktop")
+            winreg.CloseKey(clave)
+            escritorio = os.path.expandvars(valor)   # Resuelve %USERPROFILE% si aparece
+        except Exception:
+            pass   # Si falla, se queda con la ruta genérica de arriba
+
+    # Si por algún motivo no existe, se usa la carpeta del programa
+    if not os.path.isdir(escritorio):
+        return os.getcwd()
+    return escritorio
 
 # ============================================================
 # FUNCIÓN: GENERAR E IMPRIMIR CONSTANCIA
@@ -83,6 +124,9 @@ def generar_constancia(fila, tipo_constancia):
             "Se extiende la presente a pedido de la interesada."
         )
         pie = "Pje. Gentil, San Pedro, {fecha_texto}.-"
+    if estado in ["Egreso", "Abandono"]:
+        messagebox.showwarning("Aviso", "El alumno no está cursando actualmente. No se puede generar constancia.", parent=ventana)
+        return
 
     dni_formateado = f"{int(dni):,}".replace(",", ".")  # Formatea el DNI con puntos
     hoy = datetime.date.today()
@@ -98,7 +142,9 @@ def generar_constancia(fila, tipo_constancia):
     )
     texto_pie = pie.format(fecha_texto=fecha_texto)
 
-    nombre_archivo = f"constancia_{tipo_constancia}_{dni}.pdf"
+    # Se arma la ruta completa dentro del Escritorio
+    nombre_archivo = os.path.join(ruta_escritorio(), f"Constancia_{apellido}_{nombre}.pdf")
+
     doc = SimpleDocTemplate(nombre_archivo, pagesize=A4,
                             leftMargin=30*mm, rightMargin=30*mm,
                             topMargin=30*mm, bottomMargin=30*mm)
@@ -146,7 +192,7 @@ def generar_constancia(fila, tipo_constancia):
     contenido.append(Paragraph("Provincia de Misiones.", estilo_encabezado))
     contenido.append(Paragraph("Consejo General de Educación.", estilo_encabezado))
     contenido.append(Paragraph("Dirección de Educación Técnica.", estilo_encabezado))
-    contenido.append(Paragraph("EPET Nº 28 – Anexo F. P. – 2° Categoría – Zona “C”.", estilo_encabezado))
+    contenido.append(Paragraph("EPET Nº 28 – Esc. Lucas Giovanni Fossati N°382 – 2° Categoría – Zona “C”.", estilo_encabezado))
     contenido.append(Spacer(1, 20))
     contenido.append(Paragraph(titulo, estilo_titulo))
     contenido.append(Spacer(1, 20))
@@ -183,12 +229,178 @@ def elegir_constancia(fila):
                command=ventana_constancia.destroy).pack(pady=15)
 
 # ============================================================
+# FUNCIÓN: ARMAR EL TEXTO DEL MENSAJE
+# ============================================================
+def armar_mensaje(fila):
+    """Devuelve un texto listo para enviar por WhatsApp o Gmail."""
+    id, dni, nombre, apellido, nivel, curso, fecha_ingreso, fecha_egreso, estado = fila
+    # Se arma línea por línea para que se lea bien en el celular
+    lineas = [
+        "EPET N° 28 - Esc. Lucas Giovanni Fossati N°382",
+        f"Alumno/a: {apellido}, {nombre}",
+        f"DNI: {dni}",
+        f"Nivel: {nivel}",
+        f"Curso: {curso if curso else '—'}",
+        f"Estado: {estado}",
+        f"Fecha de ingreso: {fecha_ingreso if fecha_ingreso else '—'}",
+        f"Fecha de egreso: {fecha_egreso if fecha_egreso else '—'}",
+    ]
+    return "\n".join(lineas)   # Une todas las líneas con un salto de línea
+
+
+# ============================================================
+# FUNCIÓN: ENVIAR POR WHATSAPP
+# ============================================================
+def enviar_whatsapp(fila):
+    """Abre WhatsApp con el mensaje precargado. El usuario elige el contacto."""
+    # quote() convierte espacios, tildes y saltos de línea a formato válido de URL
+    texto_url = urllib.parse.quote(armar_mensaje(fila))
+    # Sin número, wa.me pide elegir el contacto dentro de WhatsApp
+    webbrowser.open(f"https://wa.me/?text={texto_url}")
+
+
+# ============================================================
+# FUNCIÓN: ENVIAR POR GMAIL
+# ============================================================
+def enviar_gmail(fila):
+    """Abre la ventana de redacción de Gmail con asunto y cuerpo ya cargados."""
+    id, dni, nombre, apellido, nivel, curso, fecha_ingreso, fecha_egreso, estado = fila
+    asunto = f"Datos del alumno {apellido}, {nombre} - DNI {dni}"
+    cuerpo = armar_mensaje(fila)
+    # view=cm abre el compositor; fs=1 = pantalla completa
+    enlace = (
+        "https://mail.google.com/mail/?view=cm&fs=1"
+        f"&su={urllib.parse.quote(asunto)}"
+        f"&body={urllib.parse.quote(cuerpo)}"
+    )
+    webbrowser.open(enlace)
+# ============================================================
+# FUNCIÓN: HACER UNA COPIA DE SEGURIDAD
+# ============================================================
+def hacer_copia(avisar=False):
+    """
+    Copia alumnos.db dentro de la carpeta copias/ con fecha y hora.
+    avisar=True muestra un mensaje al terminar (para el botón manual).
+    """
+    try:
+        # Nombre del archivo: alumnos_2026-11-29_16-06-12.db
+        marca_tiempo = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        destino = os.path.join(CARPETA_COPIAS, f"alumnos_{marca_tiempo}.db")
+
+        # sqlite3.connect(destino) crea el archivo de destino y backup()
+        # copia la base completa de forma segura, aunque esté en uso.
+        destino_conexion = sqlite3.connect(destino)
+        conexion.backup(destino_conexion)   # Vuelca el contenido de la base actual
+        destino_conexion.close()
+
+        # --- Limpieza: borrar las copias más viejas si se pasa del máximo ---
+        copias = sorted(glob.glob(os.path.join(CARPETA_COPIAS, "alumnos_*.db")))
+        while len(copias) > MAX_COPIAS:
+            os.remove(copias.pop(0))        # pop(0) saca la más antigua (están ordenadas)
+
+        if avisar:
+            messagebox.showinfo("Copia de seguridad",
+                                f"Copia creada correctamente:\n{destino}")
+        return destino
+    except Exception as e:
+        messagebox.showerror("Error", f"No se pudo crear la copia de seguridad:\n{e}")
+        return None
+
+
+# ============================================================
+# FUNCIÓN: COPIAR AUTOMÁTICAMENTE AL INICIAR
+# ============================================================
+def copia_automatica():
+    """
+    Hace una copia solo si pasaron INTERVALO_HORAS desde la última.
+    Se llama una vez al abrir el programa.
+    """
+    copias = sorted(glob.glob(os.path.join(CARPETA_COPIAS, "alumnos_*.db")))
+    if not copias:
+        hacer_copia()          # Primera vez: no hay ninguna copia todavía
+        return
+
+    ultima = copias[-1]        # La más reciente
+    fecha_ultima = datetime.datetime.fromtimestamp(os.path.getmtime(ultima))
+    horas_pasadas = (datetime.datetime.now() - fecha_ultima).total_seconds() / 3600
+
+    if horas_pasadas >= INTERVALO_HORAS:
+        hacer_copia()          # Ya pasó el tiempo: se hace otra
+
+
+# ============================================================
+# FUNCIÓN: RESTAURAR UNA COPIA
+# ============================================================
+def restaurar_copia():
+    """
+    Muestra las copias disponibles, deja elegir una y reemplaza
+    la base actual. Después hay que reiniciar el programa.
+    """
+    copias = sorted(glob.glob(os.path.join(CARPETA_COPIAS, "alumnos_*.db")), reverse=True)
+    if not copias:
+        messagebox.showwarning("Restaurar", "No hay copias de seguridad guardadas.")
+        return
+
+    # Ventana con la lista de copias (la más reciente primero)
+    ventana_restaurar = tk.Toplevel(ventana)
+    ventana_restaurar.title("Restaurar copia de seguridad")
+    ventana_restaurar.geometry("450x350")
+    ventana_restaurar.configure(bg="#f7f7f7")
+
+    tk.Label(ventana_restaurar, text="Seleccione la copia a restaurar:",
+             bg="#f7f7f7", font=("Arial", 11)).pack(pady=10)
+
+    lista = tk.Listbox(ventana_restaurar, width=50, height=10, font=("Arial", 10))
+    lista.pack(padx=20, pady=10)
+    for copia in copias:
+        # Se muestra solo el nombre del archivo, no la ruta completa
+        lista.insert("end", os.path.basename(copia))
+
+    def confirmar_restauracion():
+        seleccion = lista.curselection()   # Índice elegido (tupla vacía si no eligió)
+        if not seleccion:
+            messagebox.showwarning("Aviso", "Seleccione una copia de la lista.",
+                                   parent=ventana_restaurar)
+            return
+        archivo = copias[seleccion[0]]
+
+        # Confirmación: restaurar pisa los datos actuales
+        if not messagebox.askyesno(
+                "Confirmar",
+                "Se reemplazarán los datos actuales por los de la copia.\n"
+                "¿Desea continuar?",
+                parent=ventana_restaurar):
+            return
+
+        try:
+            # Antes de restaurar se guarda una copia del estado actual,
+            # así no se pierde nada si la restauración fue un error.
+            hacer_copia()
+
+            cursor.close()          # Se cierran la base y el cursor actuales
+            conexion.close()
+            shutil.copy2(archivo, "alumnos.db")   # Se reemplaza el archivo
+
+            messagebox.showinfo("Restaurar",
+                                "Copia restaurada. Cierre y vuelva a abrir el programa.",
+                                parent=ventana_restaurar)
+            ventana_restaurar.destroy()
+            ventana.quit()          # Cierra la app para que se recargue la base
+        except Exception as e:
+            messagebox.showerror("Error", f"No se pudo restaurar:\n{e}",
+                                 parent=ventana_restaurar)
+
+    ttk.Button(ventana_restaurar, text="Restaurar esta copia",
+               command=confirmar_restauracion).pack(pady=5, ipadx=20, ipady=5)
+    ttk.Button(ventana_restaurar, text="Cerrar",
+               command=ventana_restaurar.destroy).pack(pady=5)
+# ============================================================
 # VENTANA: BUSCAR ALUMNO POR DNI
 # ============================================================
 def abrir_buscar():
-    ventana_buscar = tk.Toplevel(ventana)  # Crea una ventana secundaria encima de la principal
+    ventana_buscar = tk.Toplevel(ventana)
     ventana_buscar.title("Buscar alumno por DNI")
-    ventana_buscar.geometry("500x550")
+    ventana_buscar.geometry("500x650")   # Un poco más alta para que entren los botones
     ventana_buscar.configure(bg="#f7f7f7")
 
     tk.Label(ventana_buscar, text="Ingrese el DNI a buscar:",
@@ -200,22 +412,25 @@ def abrir_buscar():
     marco_ficha.pack(pady=20, padx=20, fill="both", expand=True)
 
     def realizar_busqueda():
-        for widget in marco_ficha.winfo_children():  # Limpia la ficha anterior
+        for widget in marco_ficha.winfo_children():
             widget.destroy()
 
         dni = entrada_dni.get().strip()
-        if not dni:  # Si el campo está vacío
+        if not dni:
             messagebox.showwarning("Aviso", "Ingrese un DNI.", parent=ventana_buscar)
             return
-        if not dni.isdigit():  # Valida que el DNI sea numérico
+        if not dni.isdigit():
             messagebox.showwarning("Aviso", "El DNI debe ser numérico.", parent=ventana_buscar)
             return
-        cursor.execute("SELECT * FROM alumnos WHERE dni = ?", (dni,))  # El ? evita inyección SQL
+        cursor.execute("SELECT * FROM alumnos WHERE dni = ?", (dni,))
         fila = cursor.fetchone()
 
-        if fila is None:  # No se encontró ningún alumno
+        if fila is None:
             tk.Label(marco_ficha, text="No se encontró ningún alumno con ese DNI.",
                      bg="#ffffff", fg="red").pack(pady=20)
+            # Si no hay alumno, se borra la fila guardada de una búsqueda anterior
+            if hasattr(ventana_buscar, "fila_actual"):
+                del ventana_buscar.fila_actual
             return
 
         id, dni, nombre, apellido, nivel, curso, fecha_ingreso, fecha_egreso, estado = fila
@@ -237,15 +452,28 @@ def abrir_buscar():
             tk.Label(fila_texto, text=valor, bg="#ffffff",
                      font=("Arial", 10), anchor="w").pack(side="left")
 
-        ventana_buscar.fila_actual = fila  # Guarda la fila para imprimir después
+        ventana_buscar.fila_actual = fila
+
+    # --- Función interna para evitar repetir el "if hasattr" en cada botón ---
+    def con_alumno(accion):
+        """Ejecuta accion(fila) solo si ya se buscó un alumno."""
+        if hasattr(ventana_buscar, "fila_actual"):
+            accion(ventana_buscar.fila_actual)
+        else:
+            messagebox.showwarning("Aviso", "Primero busque un alumno por DNI.",
+                                   parent=ventana_buscar)
 
     ttk.Button(ventana_buscar, text="Buscar", command=realizar_busqueda).pack(pady=5)
     ttk.Button(ventana_buscar, text="🖨️  Imprimir constancia",
-               command=lambda: elegir_constancia(ventana_buscar.fila_actual)
-               if hasattr(ventana_buscar, "fila_actual")
-               else messagebox.showwarning("Aviso", "Primero busque un alumno por DNI.", parent=ventana_buscar)
-               ).pack(pady=5)
+               command=lambda: con_alumno(elegir_constancia)).pack(pady=5)
+    # Botón nuevo: WhatsApp
+    ttk.Button(ventana_buscar, text="💬  Enviar por WhatsApp",
+               command=lambda: con_alumno(enviar_whatsapp)).pack(pady=5)
+    # Botón nuevo: Gmail
+    ttk.Button(ventana_buscar, text="✉️  Enviar por Gmail",
+               command=lambda: con_alumno(enviar_gmail)).pack(pady=5)
     ttk.Button(ventana_buscar, text="Cerrar", command=ventana_buscar.destroy).pack(pady=5)
+
 
 # ============================================================
 # VENTANA: REGISTRAR NUEVO ALUMNO
@@ -462,10 +690,11 @@ def abrir_modificar():
         return None
 
     def guardar_cambios():
+        
         if not hasattr(ventana_modificar, "fila_actual"):
             messagebox.showwarning("Aviso", "Primero cargue el alumno con su DNI.", parent=ventana_modificar)
             return
-        dni = ventana_modificar.fila_actual[1]  # El DNI no se puede cambiar
+        dni = entrada_dni.get().strip()
         nombre = entradas["Nombre"].get().strip()
         apellido = entradas["Apellido"].get().strip()
         curso = curso_var.get()
@@ -476,6 +705,12 @@ def abrir_modificar():
 
         if not nombre or not apellido:
             messagebox.showwarning("Aviso", "Nombre y Apellido son obligatorios.", parent=ventana_modificar)
+            return
+        if not dni.isdigit():
+            messagebox.showwarning("Aviso", "El DNI debe ser numérico.", parent=ventana_modificar)
+            return
+        if estado in ["Egreso", "Abandono"] and not fecha_egreso:
+            messagebox.showwarning("Aviso", "La fecha de egreso es obligatoria para alumnos en estado 'Egreso' o 'Abandono'.", parent=ventana_modificar)
             return
         try:
             cursor.execute("""
@@ -498,7 +733,7 @@ def abrir_modificar():
 # VENTANA PRINCIPAL
 # ============================================================
 ventana = tk.Tk()  # Crea la ventana principal
-ventana.title("Sistema de Certificados de Alumno Regular")  # Título de la ventana
+ventana.title("Digitalización de Registros Académicos y Emisión de Certificados")  # Título de la ventana
 ventana.geometry("800x700")  # Tamaño
 ventana.configure(bg="#f7f7f7")  # Fondo gris claro
 
@@ -511,18 +746,23 @@ try:
 except FileNotFoundError:
     pass  # Si no existe el logo, sigue sin mostrar nada
 
-tk.Label(ventana, text="SISTEMA DE CERTIFICADOS",  # Título del sistema
+tk.Label(ventana, text="DIGITALIZACIÓN DE REGISTROS ACADEMICOS",  # Título del sistema
          bg="#f7f7f7", font=("Arial", 16, "bold")).pack(pady=5)
-tk.Label(ventana, text="DE ALUMNO REGULAR",  # Subtítulo
+tk.Label(ventana, text="Y EMISIÓN DE CERTIFICADOS",  # Subtítulo
          bg="#f7f7f7", font=("Arial", 14, "bold")).pack(pady=5)
 
 # Botones del menú principal
-ttk.Button(ventana, text="🔍  Buscar alumno por DNI", command=abrir_buscar).pack(pady=10, ipadx=70, ipady=12)
-ttk.Button(ventana, text="➕  Registrar nuevo alumno", command=abrir_registrar).pack(pady=10, ipadx=70, ipady=12)
-ttk.Button(ventana, text="✏️  Modificar alumno", command=abrir_modificar).pack(pady=10, ipadx=70, ipady=12)
+ttk.Button(ventana, text="🔍 Buscar alumno por DNI", command=abrir_buscar).pack(pady=10, ipadx=70, ipady=12)
+ttk.Button(ventana, text="➕ Registrar nuevo alumno", command=abrir_registrar).pack(pady=10, ipadx=70, ipady=12)
+ttk.Button(ventana, text="✏️ Modificar alumno", command=abrir_modificar).pack(pady=10, ipadx=70, ipady=12)
+ttk.Button(ventana, text="💾 Copia de seguridad ahora",
+           command=lambda: hacer_copia(avisar=True)).pack(pady=10, ipadx=70, ipady=12)
+ttk.Button(ventana, text="♻️ Restaurar copia",
+           command=restaurar_copia).pack(pady=10, ipadx=70, ipady=12)
 ttk.Button(ventana, text="Salir", command=ventana.quit).pack(pady=10, ipadx=70, ipady=12)
+copia_automatica()   # Revisa si toca una copia y la hace
 
-ventana.mainloop()  # Mantiene la ventana abierta hasta que se cierre
+ventana.mainloop()# Mantiene la ventana abierta hasta que se cierre
 
 # Al cerrar, libera la base de datos
 cursor.close()
