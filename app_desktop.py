@@ -29,15 +29,15 @@ cursor = conexion.cursor()  # El cursor es el "lápiz" que ejecuta las instrucci
 # Crea la tabla "alumnos". IF NOT EXISTS evita que falle si ya existe.
 cursor.execute("""
 CREATE TABLE IF NOT EXISTS alumnos (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    dni TEXT UNIQUE NOT NULL,
-    nombre TEXT NOT NULL,
-    apellido TEXT NOT NULL,
-    nivel TEXT NOT NULL,
-    curso TEXT,
-    fecha_ingreso TEXT,
-    fecha_egreso TEXT,
-    estado TEXT NOT NULL
+    id INTEGER PRIMARY KEY AUTOINCREMENT,  -- Número único que se genera solo (1, 2, 3...)
+    dni TEXT UNIQUE NOT NULL,              -- DNI del alumno: texto, no se repite y es obligatorio
+    nombre TEXT NOT NULL,                  -- Nombre: obligatorio
+    apellido TEXT NOT NULL,                -- Apellido: obligatorio
+    nivel TEXT NOT NULL,                   -- Nivel educativo (siempre "Secundaria")
+    curso TEXT,                            -- Curso o año (puede quedar vacío)
+    fecha_ingreso TEXT,                    -- Fecha de ingreso en formato AAAA-MM-DD
+    fecha_egreso TEXT,                     -- Fecha de egreso en formato AAAA-MM-DD
+    estado TEXT NOT NULL                   -- Situación: Cursando, Egreso o Abandono
 )
 """)
 conexion.commit()  # Guarda los cambios de forma permanente
