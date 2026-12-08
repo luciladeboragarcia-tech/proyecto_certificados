@@ -127,10 +127,10 @@ def generar_constancia(fila, tipo_constancia):
         )
         pie = "Pje. Gentil, San Pedro, {fecha_texto}.-"
 
-    # Si el alumno ya egresó o abandonó, no se le puede hacer constancia: avisa y sale
-    if estado in ["Egreso", "Abandono"]:
-        messagebox.showwarning("Aviso", "El alumno no está cursando actualmente. No se puede generar constancia.", parent=ventana)
-        return   # Corta la función acá, no genera el PDF
+    # Si el alumno ya egresó o abandonó, no se puede hacer una constancia de bacante,
+        if estado in ["Egreso", "Abandono"] and tipo_constancia == "vacante":
+            messagebox.showwarning("Aviso", "El alumno no está cursando actualmente. No se puede generar constancia.", parent=ventana)
+            return   # Corta la función acá, no genera el PDF
 
     dni_formateado = f"{int(dni):,}".replace(",", ".")  # Formatea el DNI con puntos (ej: 38.123.456)
     hoy = datetime.date.today()   # Fecha de hoy
